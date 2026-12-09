@@ -24,7 +24,7 @@ services:
     volumes:
       - db_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "5434:5432"
     networks:
       - bot_network
 
@@ -40,6 +40,8 @@ services:
       - db
     ports:
       - "5433:5432"
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
     networks:
       - bot_network
 
