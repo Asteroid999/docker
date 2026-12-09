@@ -1,0 +1,108 @@
+---
+
+- name: Настройка Master PostgreSQL
+  hosts: db_master
+  become: yes
+  vars:
+    pg_version: "17"
+
+  tasks:
+    - name: Установка acl
+      apt:
+        name: acl
+        state: present
+        update_cache: yes
+    - name: Установка PostgreSQL
+      apt:
+        name: postgresql
+        state: present
+        update_cache: yes
+
+    - name: Установка python3-psycopg2
+      apt:
+        name: python3-psycopg2
+        state: present
+
+    - name: Копирование pg_hba.conf
+      copy:
+        src: pg_hba.conf
+        dest: "/etc/postgresql/{{ pg_version }}/main/pg_hba.conf"
+        owner: postgres
+        group: postgres
+        mode: '0640'
+
+    - name: Настройка listen_addresses
+      lineinfile:
+        path: "/etc/postgresql/{{ pg_version }}/main/postgresql.conf"
+        regexp: "^#listen_addresses ="
+        line: "listen_addresses = '*'"
+      notify: restart postgresql
+
+    - name: Создание пользователя repl_user для репликации
+      postgresql_user:
+        name: repl_user
+        password: 7gfnp9jc
+        role_attr_flags: REPLICATION,LOGIN
+      become_user: postgres
+
+    - name: Создание базы данных mydb
+      postgresql_db:
+        name: mydb
+        owner: repl_user
+      become_user: postgres
+
+  handlers:
+    - name: restart postgresql
+      service:
+        name: postgresql
+        state: restarted
+- name: Настройка Replica PostgreSQL
+  hosts: db_replica
+  become: yes
+  vars:
+    pg_version: "17"
+    master_ip: "192.168.225.144"
+
+  tasks:
+    - name: Установка acl
+      apt:
+        name: acl
+        state: present
+        update_cache: yes
+    - name: Установка PostgreSQL
+      apt:
+        name: postgresql
+        state: present
+        update_cache: yes
+
+    - name: Остановка PostgreSQL
+      service:
+        name: postgresql
+        state: stopped
+
+    - name: Очистка старой директории данных
+      file:
+        path: "/var/lib/postgresql/{{ pg_version }}/main"
+        state: absent
+
+    - name: Копирование pgpass на реплику
+      copy:
+        src: pgpass
+        dest: "/var/lib/postgresql/.pgpass"
+        owner: postgres
+        group: postgres
+        mode: '0600'
+    - name: Принудительная смена владельца pgpass
+      file:
+        path: "/var/lib/postgresql/.pgpass"
+        owner: postgres
+        group: postgres
+        mode: '0600'
+    - name: Создание базовой копии с мастера
+      shell: "pg_basebackup -h {{ master_ip }} -D /var/lib/postgresql/{{ pg_version }}/main -U repl_user -Fp -Xs -P -R"
+      become_user: postgres
+
+    - name: Запуск PostgreSQL
+      service:
+        name: postgresql
+        state: started
