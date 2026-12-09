@@ -18,6 +18,10 @@
         state: present
         update_cache: yes
 
+    - name: Установка пакетов для сборки psycopg2
+      apt:
+        name: [python3-dev, libpq-dev, build-essential]
+        state: present
     - name: Установка python3-psycopg2
       apt:
         name: python3-psycopg2
@@ -49,6 +53,24 @@
       postgresql_db:
         name: mydb
         owner: repl_user
+      become_user: postgres
+    - name: Выдача прав на таблицы пользователю repl_user
+      postgresql_privs:
+        db: mydb
+        privs: ALL
+        type: table
+        objs: ALL_IN_SCHEMA
+        schema: public
+        roles: repl_user
+      become_user: postgres
+    - name: Выдача прав на последовательности пользователю repl_user
+      postgresql_privs:
+        db: mydb
+        privs: USAGE,SELECT
+        type: sequence
+        objs: ALL_IN_SCHEMA
+        schema: public
+        roles: repl_user
       become_user: postgres
 
   handlers:
@@ -106,3 +128,86 @@
       service:
         name: postgresql
         state: started
+
+- name: Настройка и запуск Telegram-бота
+  hosts: bot_node
+  become: yes
+  vars:
+    repo_url: "https://github.com/Asteroid999/docker.git"
+    bot_dir: "/opt/tg_bot"
+    master_ip: "192.168.225.144"
+
+  tasks:
+    - name: Установка пакетов (Python, Git, venv)
+      apt:
+        name: [python3, python3-pip, python3-venv, git]
+        state: present
+        update_cache: yes
+
+    - name: Клонирование репозитория (ветка docker)
+      git:
+        repo: "{{ repo_url }}"
+        dest: "{{ bot_dir }}"
+        version: docker
+        force: yes
+
+    - name: Создание виртуального окружения
+      command: python3 -m venv --system-site-packages {{ bot_dir }}/venv
+      args:
+        creates: "{{ bot_dir }}/venv"
+    - name: Установка psycopg2-binary (обход ошибки сборки)
+      pip:
+        name: psycopg2-binary
+        virtualenv: "{{ bot_dir }}/venv"
+        state: present
+
+    - name: Установка зависимостей
+      pip:
+        requirements: "{{ bot_dir }}/bot/requirements.txt"
+        virtualenv: "{{ bot_dir }}/venv"
+
+    - name: Создание .env (данные для подключения к БД)
+      copy:
+        dest: "{{ bot_dir }}/bot/.env"
+        content: |
+          TOKEN=9114633052:AAE0DGWuHUMImJvo-jfs8L5flVXgssWnhic
+          DB_USER=repl_user
+          DB_PASSWORD=7gfnp9jc
+          DB_HOST={{ master_ip }}
+          DB_PORT=5432
+          DB_DATABASE=mydb
+          DB_REPL_USER=repl_user
+          DB_REPL_PASSWORD=7gfnp9jc
+          DB_REPL_HOST=192.168.225.145
+          DB_REPL_PORT=5432
+          RM_HOST=192.168.225.144
+          RM_PORT=22
+          RM_USER=terekhovskiy_ka
+          RM_PASSWORD=7gfnp9jc
+        mode: '0600'
+
+    - name: Создание systemd-сервиса
+      copy:
+        dest: /etc/systemd/system/tg_bot.service
+        content: |
+          [Unit]
+          Description=Telegram Bot
+          After=network.target
+
+          [Service]
+          Type=simple
+          User=root
+          WorkingDirectory={{ bot_dir }}/bot
+          ExecStart={{ bot_dir }}/venv/bin/python {{ bot_dir }}/bot/bot.py
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+        mode: '0644'
+
+    - name: Запуск сервиса
+      systemd:
+        name: tg_bot
+        state: started
+        enabled: yes
+        daemon_reload: yes
