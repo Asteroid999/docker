@@ -1,0 +1,51 @@
+version: '3.8'
+
+services:
+  bot:
+    build: ./bot
+    container_name: tg_bot
+    restart: always
+    env_file:
+      - .env
+    depends_on:
+      - db
+      - db_repl
+    networks:
+      - bot_network
+
+  db:
+    build: ./db
+    container_name: db_master
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: 7gfnp9jc
+      POSTGRES_DB: mydb
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - bot_network
+
+  db_repl:
+    build: ./db_repl
+    container_name: db_replica
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: 7gfnp9jc
+      POSTGRES_DB: mydb
+    depends_on:
+      - db
+    ports:
+      - "5433:5432"
+    networks:
+      - bot_network
+
+volumes:
+  db_data:
+
+networks:
+  bot_network:
+    driver: bridge
