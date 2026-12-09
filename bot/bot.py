@@ -1,4 +1,5 @@
 import re
+import subprocess
 import logging
 import os
 import asyncio
@@ -12,7 +13,13 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from ssh_utils import run_command
+#from ssh_utils import run_command
+def run_command(command):
+    try:
+        result = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=10)
+        return result.stdout or result.stderr
+    except Exception as e:
+        return f"Ошибка выполнения: {e}"
 
 # --- Логирование ---
 logging.basicConfig(
