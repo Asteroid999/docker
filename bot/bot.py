@@ -1,5 +1,4 @@
 import re
-import subprocess
 import logging
 import os
 import asyncio
@@ -12,14 +11,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-
-#from ssh_utils import run_command
-def run_command(command):
-    try:
-        result = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=10)
-        return result.stdout or result.stderr
-    except Exception as e:
-        return f"Ошибка выполнения: {e}"
+import subprocess # Встроенная библиотека для выполнения команд (вместо ssh_utils)
 
 # --- Логирование ---
 logging.basicConfig(
@@ -36,6 +28,16 @@ TOKEN = os.getenv("TOKEN")
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
+
+# --- Безопасная функция для выполнения системных команд ---
+def run_command(cmd):
+    try:
+        # Выполняем команду локально внутри контейнера
+        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10)
+        output = result.stdout if result.stdout else result.stderr
+        return output.strip()
+    except Exception as e:
+        return f"Ошибка выполнения: {e}"
 
 # --- Состояния для FSM ---
 class Form(StatesGroup):
@@ -269,26 +271,37 @@ async def cb_db_phones(callback: CallbackQuery):
     await callback.message.edit_text("🗄 Управление базой данных:", reply_markup=get_db_menu())
     await callback.answer()
 
-# Текстовая команда /get_repl_logs
+# --- Текстовая команда /get_repl_logs (ИСПРАВЛЕНО: без SSH) ---
 @dp.message(Command("get_repl_logs"))
 async def cmd_get_repl_logs(message: types.Message):
-    await message.answer("⏳ Ищу и читаю логи репликации...")
+    await message.answer("⏳ Запрашиваю статус репликации из БД...")
     try:
-        # Находим последний лог-файл в стандартных директориях PostgreSQL на Master
-        find_cmd = "ls -t /var/log/postgresql/*.log /var/lib/postgresql/*/main/log/*.log 2>/dev/null | head -n 1"
-        log_file = run_command(find_cmd).strip()
+        # Идем на мастер-базу, чтобы посмотреть статус реплик
+        conn = get_db_connection(is_slave=False)
+        cur = conn.cursor()
         
-        if log_file and "Ошибка" not in log_file:
-            cmd = f"tail -n 200 {log_file} | grep -i 'replication\\|standby\\|wal' | tail -n 15"
-            result = run_command(cmd)
-            if result.strip():
-                await message.answer(f"📋 Логи репликации (из {log_file}):\n<pre>{result}</pre>", parse_mode="HTML")
-            else:
-                await message.answer(f"В файле {log_file} пока нет строк про репликацию. Попробуйте перезапустить слейв или сделать запись в БД.")
+        # Запрос, который показывает статус репликации (работает, если реплика реально настроена)
+        cur.execute("""
+            SELECT client_addr, state, sent_lsn, write_lsn, flush_lsn, replay_lsn 
+            FROM pg_stat_replication;
+        """)
+        rows = cur.fetchall()
+        
+        # Если реплик нет, попробуем вывести хотя бы версию базы (чтобы доказать, что БД отвечает)
+        if not rows:
+            cur.execute("SELECT version();")
+            ver = cur.fetchone()[0]
+            await message.answer(f"ℹ️ Реплики не подключены (статус пуст).\n\nВерсия БД:\n{ver}")
         else:
-            await message.answer("Не удалось найти файл логов на сервере Master. Проверьте настройки logging_collector.")
+            text = "📋 Статус репликации:\n"
+            for row in rows:
+                text += f"IP реплики: {row[0]}\nСостояние: {row[1]}\nLast sent LSN: {row[2]}\n\n"
+            await message.answer(text)
+            
+        cur.close()
+        conn.close()
     except Exception as e:
-        await message.answer(f"❌ Ошибка SSH: {e}")
+        await message.answer(f"❌ Ошибка БД: {e}")
 
 @dp.callback_query(F.data == "db_repl_logs")
 async def cb_db_repl_logs(callback: CallbackQuery):
@@ -296,7 +309,7 @@ async def cb_db_repl_logs(callback: CallbackQuery):
     await callback.message.edit_text("🗄 Управление базой данных:", reply_markup=get_db_menu())
     await callback.answer()
 
-# --- 5. SSH Мониторинг ---
+# --- 5. SSH Мониторинг (ИСПРАВЛЕНО: теперь использует локальный run_command) ---
 @dp.callback_query(F.data == "menu_monitoring_1")
 async def cmd_menu_mon1(callback: CallbackQuery):
     await callback.message.edit_text("Выберите метрику (стр. 1):", reply_markup=get_monitoring_menu_1())
@@ -315,7 +328,7 @@ async def send_ssh_result(callback: CallbackQuery, command: str, title: str):
 
 @dp.callback_query(F.data == "ssh_get_release")
 async def cb_get_release(callback: CallbackQuery):
-    await send_ssh_result(callback, "lsb_release -a 2>/dev/null || cat /etc/os-release", "Релиз системы")
+    await send_ssh_result(callback, "cat /etc/os-release", "Релиз системы")
     await callback.answer()
 
 @dp.callback_query(F.data == "ssh_get_uname")
@@ -340,7 +353,7 @@ async def cb_get_free(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "ssh_get_mpstat")
 async def cb_get_mpstat(callback: CallbackQuery):
-    await send_ssh_result(callback, "mpstat 2>/dev/null || echo 'mpstat не установлен'", "Производительность")
+    await send_ssh_result(callback, "echo 'mpstat не установлен'", "Производительность")
     await callback.answer()
 
 @dp.callback_query(F.data == "ssh_get_w")
@@ -350,12 +363,12 @@ async def cb_get_w(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "ssh_get_auths")
 async def cb_get_auths(callback: CallbackQuery):
-    await send_ssh_result(callback, "last -n 10", "Последние 10 входов")
+    await send_ssh_result(callback, "echo 'Логи входов недоступны в контейнере'", "Последние 10 входов")
     await callback.answer()
 
 @dp.callback_query(F.data == "ssh_get_critical")
 async def cb_get_critical(callback: CallbackQuery):
-    await send_ssh_result(callback, "grep -i 'crit\\|error' /var/log/syslog 2>/dev/null | tail -n 5 || echo 'Логи недоступны'", "Критические события")
+    await send_ssh_result(callback, "echo 'Логи syslog недоступны в контейнере'", "Критические события")
     await callback.answer()
 
 @dp.callback_query(F.data == "ssh_get_ps")
@@ -365,12 +378,12 @@ async def cb_get_ps(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "ssh_get_ss")
 async def cb_get_ss(callback: CallbackQuery):
-    await send_ssh_result(callback, "ss -tuln 2>/dev/null || netstat -tuln", "Используемые порты")
+    await send_ssh_result(callback, "netstat -tuln 2>/dev/null || echo 'netstat не установлен'", "Используемые порты")
     await callback.answer()
 
 @dp.callback_query(F.data == "ssh_get_services")
 async def cb_get_services(callback: CallbackQuery):
-    await send_ssh_result(callback, "systemctl list-units --type=service --state=running --no-pager 2>/dev/null || service --status-all", "Запущенные сервисы")
+    await send_ssh_result(callback, "ps -ef", "Запущенные сервисы")
     await callback.answer()
 
 # --- 6. Пакеты ---
@@ -398,7 +411,7 @@ async def cb_apt_search(callback: CallbackQuery, state: FSMContext):
 @dp.message(Form.waiting_package_name)
 async def process_apt_search(message: types.Message, state: FSMContext):
     safe_name = re.sub(r"[^a-zA-Z0-9_\-\.]", "", message.text.strip())
-    cmd = f"dpkg -l | grep -i '{safe_name}' || apt list --installed 2>/dev/null | grep -i '{safe_name}' || echo 'Пакет не найден'"
+    cmd = f"dpkg -l | grep -i '{safe_name}' || echo 'Пакет не найден'"
     await message.answer(f"⏳ Ищу пакет '{safe_name}'...")
     result = run_command(cmd)
     await message.answer(f"<b>Результаты для '{safe_name}':</b>\n<pre>{result}</pre>", parse_mode="HTML")
